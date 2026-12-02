@@ -1,0 +1,23 @@
+# Lakehouse tables (Bronze, Silver, Quarantine, Gold, Ops) in Azure Data Lake Storage Gen2.
+# Same pipeline as conf/local.yml; only base_path differs. See docs/azure.md.
+#
+#   export AZURE_STORAGE_ACCOUNT=<account>  AZURE_STORAGE_CONTAINER=<container>
+#   export AZURE_STORAGE_ACCOUNT_KEY=...     # or AZURE_STORAGE_SAS_TOKEN, or a service principal
+#   python -m fablake.pipeline --conf conf/azure.yml
+#
+# ${VAR} placeholders are filled from the environment; secrets are never written in this file.
+landing_path: data/landing
+base_path: abfss://${AZURE_STORAGE_CONTAINER}@${AZURE_STORAGE_ACCOUNT}.dfs.core.windows.net/fab-lakehouse
+storage_mode: path
+table_format: parquet
+use_cache: true
+
+spc_baseline_days: 3
+spc_sigma: 3.0
+spc_ooc_rate: 0.05
+spc_min_ooc_count: 3
+
+health_window_days: 2
+yield_alert_pp: -2.0
+
+export_csv_path: data/exports

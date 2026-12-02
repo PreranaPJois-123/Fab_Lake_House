@@ -14,6 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 import streamlit as st
+from pyarrow import fs as pafs
 
 from utils.data import ROOT
 
@@ -21,6 +22,7 @@ if str(ROOT / "src") not in sys.path:  # works without `pip install -e .` too
     sys.path.insert(0, str(ROOT / "src"))
 
 from fablake import profiling  # noqa: E402,F401  (re-exported for the pages)
+from fablake.azure import arrow_fs  # noqa: E402
 from fablake.workspace import MAX_COMPANY_NAME, DatasetMeta, Workspace, WorkspaceError, inspect_file  # noqa: E402,F401
 
 WS_ROOT = Path(os.environ.get("FABLAKE_WORKSPACE", ROOT / "data" / "companies"))
@@ -46,21 +48,23 @@ def _ensure_java() -> None:
 def spark():
     """One local Spark session for the whole app (same builder as the fab pipeline)."""
     _ensure_java()
+    from fablake.azure import is_azure
     from fablake.storage import get_spark
-    return get_spark("parquet", app_name="fablake-workspaces")
+    return get_spark("parquet", app_name="fablake-workspaces", azure=is_azure(ws().lake_root))
 
 
-def _table_path(company: str, layer: str, table: str) -> Path:
-    return ws().lakehouse_path(company) / layer / table
+def _table_path(company: str, layer: str, table: str) -> str:
+    """Local folder or abfss:// URI of one company table (see FABLAKE_WORKSPACE_LAKE)."""
+    return f"{ws().lakehouse_uri(company).rstrip('/')}/{layer}/{table}"
 
 
 @st.cache_data(show_spinner=False, max_entries=256)
 def _read(path: str, stamp: str) -> pd.DataFrame | None:
-    p = Path(path)
-    if not p.exists():
-        return None
+    f, p = arrow_fs(path)
     try:
-        return pq.read_table(p).to_pandas()
+        if f.get_file_info(p).type == pafs.FileType.NotFound:
+            return None
+        return pq.read_table(p, filesystem=f).to_pandas()
     except Exception:
         return None
 
@@ -82,10 +86,13 @@ def ops(company: str, table: str, stamp: str) -> pd.DataFrame | None:
 
 def history_stamp(company: str) -> str:
     """Changes whenever a run is appended to the company's ops tables."""
-    p = _table_path(company, "ops", "processing_runs")
-    if not p.exists():
+    f, p = arrow_fs(_table_path(company, "ops", "processing_runs"))
+    try:
+        files = f.get_file_info(pafs.FileSelector(p, recursive=True, allow_not_found=True))
+    except OSError:
         return "none"
-    return str(max((f.stat().st_mtime_ns for f in p.rglob("*.parquet")), default=0))
+    stamps = [i.mtime_ns or 0 for i in files if i.type == pafs.FileType.File and i.base_name.endswith(".parquet")]
+    return str(max(stamps)) if stamps else "none"
 
 
 def fmt_bytes(n: int | float | None) -> str:

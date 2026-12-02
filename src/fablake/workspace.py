@@ -243,8 +243,17 @@ class UploadResult:
 
 
 class Workspace:
-    def __init__(self, root: str | Path | None = None):
+    def __init__(self, root: str | Path | None = None, lake_root: str | None = None):
+        """``root`` holds the registry and original uploads (local). The per-company lakehouse tables
+        live under ``root/<company>/lakehouse`` unless ``lake_root`` / ``FABLAKE_WORKSPACE_LAKE`` points
+        them elsewhere, e.g. ``abfss://lake@<account>.dfs.core.windows.net/companies`` (see azure.py)."""
         self.root = Path(root or os.environ.get("FABLAKE_WORKSPACE", "data/companies")).resolve()
+        self.lake_root = lake_root or os.environ.get("FABLAKE_WORKSPACE_LAKE") or None
+        if self.lake_root:
+            from .azure import is_azure, parse
+
+            if is_azure(self.lake_root):
+                parse(self.lake_root)  # fail early on a malformed URI
 
     # ---- companies ----
     def _company_dir(self, slug: str) -> Path:
@@ -291,6 +300,13 @@ class Workspace:
 
     def lakehouse_path(self, slug: str) -> Path:
         return self._company_dir(slug) / "lakehouse"
+
+    def lakehouse_uri(self, slug: str) -> str:
+        """Where the company's Bronze/Silver/Gold/Ops tables live: a local folder or an abfss:// URI."""
+        if not self.lake_root:
+            return str(self.lakehouse_path(slug))
+        self._company_dir(slug)  # validates the slug
+        return f"{self.lake_root.rstrip('/')}/{slug}/lakehouse"
 
     # ---- datasets ----
     def _meta_path(self, slug: str, dataset_id: str) -> Path:
@@ -357,16 +373,36 @@ class Workspace:
         meta = self.dataset(slug, dataset_id)
         if self.is_locked(meta):
             raise WorkspaceError("This dataset is being processed; try again when processing finishes.")
-        lake = self.lakehouse_path(slug)
-        targets = [lake / layer / dataset_id for layer in ("bronze", "silver", "quarantine")]
-        gold = lake / "gold"
-        if gold.is_dir():
-            targets += [p for p in gold.iterdir() if p.name.startswith(f"{dataset_id}__")]
+        if self.lake_root:
+            self._remove_tables(self.lakehouse_uri(slug), dataset_id)
+            targets = []
+        else:
+            lake = self.lakehouse_path(slug)
+            targets = [lake / layer / dataset_id for layer in ("bronze", "silver", "quarantine")]
+            gold = lake / "gold"
+            if gold.is_dir():
+                targets += [p for p in gold.iterdir() if p.name.startswith(f"{dataset_id}__")]
         targets.append(self._company_dir(slug) / "landing" / dataset_id)
         for t in targets:
             if t.is_dir():
                 shutil.rmtree(t)
         self._meta_path(slug, dataset_id).unlink(missing_ok=True)
+
+    @staticmethod
+    def _remove_tables(lake_uri: str, dataset_id: str) -> None:
+        """Delete a dataset's tables from a non-local lake (ADLS) through pyarrow's filesystem API."""
+        from pyarrow import fs as pafs
+
+        from .azure import arrow_fs
+
+        f, base = arrow_fs(lake_uri)
+        dirs = [f"{base}/{layer}/{dataset_id}" for layer in ("bronze", "silver", "quarantine")]
+        for info in f.get_file_info(pafs.FileSelector(f"{base}/gold", allow_not_found=True)):
+            if info.type == pafs.FileType.Directory and info.base_name.startswith(f"{dataset_id}__"):
+                dirs.append(info.path)
+        for d in dirs:
+            if f.get_file_info(d).type == pafs.FileType.Directory:
+                f.delete_dir(d)
 
     # ---- processing lock ----
     @staticmethod

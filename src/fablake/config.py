@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -43,6 +44,12 @@ class PipelineConfig:
         data: dict = {}
         if path:
             data = yaml.safe_load(Path(path).read_text()) or {}
+            # ${VAR} placeholders (e.g. the storage account in conf/azure.yml) come from the environment
+            data = {k: os.path.expandvars(v) if isinstance(v, str) else v for k, v in data.items()}
+            missing = sorted({m for v in data.values() if isinstance(v, str)
+                              for m in re.findall(r"\$\{(\w+)\}", v)})
+            if missing:
+                raise ValueError(f"Config {path} needs environment variable(s): {', '.join(missing)}")
         if os.environ.get("FABLAKE_FORMAT"):
             data["table_format"] = os.environ["FABLAKE_FORMAT"]
         data.update({k: v for k, v in overrides.items() if v is not None})

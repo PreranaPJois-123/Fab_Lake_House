@@ -356,7 +356,7 @@ def process_dataset(spark: SparkSession, ws: Workspace, company: str, dataset_id
     Already-processed datasets are not processed again unless ``force`` is set.
     """
     meta = ws.dataset(company, dataset_id)
-    st = Storage(spark, PipelineConfig(base_path=str(ws.lakehouse_path(company)), table_format="parquet"))
+    st = Storage(spark, PipelineConfig(base_path=ws.lakehouse_uri(company), table_format="parquet"))
     if (not force and meta.status == "processed" and meta.profile_version == PROFILE_VERSION
             and st.exists("gold", f"{dataset_id}__summary")):
         return {"cached": True, **load_summary(st, dataset_id)}

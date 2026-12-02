@@ -138,6 +138,19 @@ dq_and_insights`, with retries on ingest and a daily schedule (paused by default
 package runs in both places; on Databricks it writes Unity Catalog managed Delta tables named
 `<catalog>.<layer>.<table>`.
 
+## Store the lakehouse on Azure (ADLS Gen2)
+
+All lakehouse tables can live in an Azure Data Lake Storage Gen2 container instead of `data/lakehouse/`.
+Same pipeline, layers and logic; only `base_path` changes, and credentials come from environment variables.
+
+```bash
+export AZURE_STORAGE_ACCOUNT=<account> AZURE_STORAGE_CONTAINER=<container> AZURE_STORAGE_ACCOUNT_KEY='<key>'
+python -m fablake.pipeline --conf conf/azure.yml
+FABLAKE_CONF=conf/azure.yml streamlit run app/streamlit_app.py
+```
+
+Setup, the three authentication options and a live verification test: [docs/azure.md](docs/azure.md).
+
 ## Project layout
 
 ```

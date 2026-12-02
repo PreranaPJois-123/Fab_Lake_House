@@ -22,8 +22,12 @@ log = logging.getLogger(__name__)
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def get_spark(table_format: str = "parquet", app_name: str = "fab-lakehouse") -> SparkSession:
-    """Reuse the active session (Databricks) or build a local one."""
+def get_spark(table_format: str = "parquet", app_name: str = "fab-lakehouse",
+              azure: bool = False) -> SparkSession:
+    """Reuse the active session (Databricks) or build a local one.
+
+    ``azure=True`` adds the hadoop-azure (ABFS) connector so tables can live in ADLS Gen2.
+    """
     active = SparkSession.getActiveSession()
     if active is not None:
         return active
@@ -34,13 +38,20 @@ def get_spark(table_format: str = "parquet", app_name: str = "fab-lakehouse") ->
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.ui.enabled", "false")
     )
+    extra = []
+    if azure:
+        from .azure import HADOOP_AZURE
+
+        extra.append(HADOOP_AZURE)
     if table_format == "delta":
         from delta import configure_spark_with_delta_pip
 
         builder = builder.config(
             "spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension"
         ).config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
-        builder = configure_spark_with_delta_pip(builder)
+        builder = configure_spark_with_delta_pip(builder, extra_packages=extra)
+    elif extra:
+        builder = builder.config("spark.jars.packages", ",".join(extra))
     return builder.getOrCreate()
 
 
@@ -59,6 +70,11 @@ class Storage:
         self.spark = spark
         self.cfg = cfg
         self._schemas_ready: set[str] = set()
+        if cfg.storage_mode == "path":
+            from .azure import configure_spark, is_azure
+
+            if is_azure(cfg.base_path) or is_azure(cfg.landing_path):
+                configure_spark(spark, cfg.base_path, cfg.landing_path)
 
     # ---- naming ----
     def ident(self, layer: str, table: str) -> str:

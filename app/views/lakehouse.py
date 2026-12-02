@@ -8,10 +8,10 @@ from utils import state
 v = state.version()
 ui.page_header("Data Platform", "Lakehouse Explorer",
                "The medallion architecture as it exists on disk: every table the pipeline wrote, its schema, "
-               "size and sample records.", [("Root", str(D.LAKE.relative_to(D.ROOT))), ("Format", D.TABLE_FORMAT)])
+               "size and sample records.", [("Root", D.lake_label()), ("Format", D.TABLE_FORMAT)])
 
-if not D.LAKE.is_dir():
-    ui.empty("Lakehouse folder not found", f"Expected <code>{ui.esc(D.LAKE)}</code>.")
+if not D.lake_exists():
+    ui.empty("Lakehouse folder not found", f"Expected <code>{ui.esc(D.LAKE_URI)}</code>.")
     st.stop()
 
 landing = D.landing_files()
@@ -105,7 +105,7 @@ if ti.is_delta:
 
 ui.kpis([
     dict(label="Table", value=f"{layer}.{table}", icon="db", tone="neutral", small=True,
-         sub=str(ti.path.relative_to(D.ROOT))),
+         sub=D.rel(ti.path)),
     dict(label="Rows", value=M.fmt_int(ti.rows), icon="layers", sub=f"{len(ti.schema)} columns"),
     dict(label="Storage", value=f"{ti.size_bytes / 1e6:.2f} MB", icon="file", tone="neutral",
          sub=f"{ti.files} Parquet file(s)"),

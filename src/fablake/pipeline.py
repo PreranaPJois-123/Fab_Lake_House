@@ -19,6 +19,7 @@ from pathlib import Path
 from pyspark.sql import SparkSession
 from pyspark.sql import types as T
 
+from .azure import is_azure
 from .bronze import run_bronze
 from .config import PipelineConfig
 from .gold import run_gold
@@ -68,7 +69,8 @@ def run(cfg: PipelineConfig, layers: list[str] | None = None, spark: SparkSessio
     bad = set(layers) - set(LAYERS)
     if bad:
         raise ValueError(f"unknown layers: {sorted(bad)}")
-    spark = spark or get_spark(cfg.table_format)
+    on_adls = cfg.storage_mode == "path" and (is_azure(cfg.base_path) or is_azure(cfg.landing_path))
+    spark = spark or get_spark(cfg.table_format, azure=on_adls)
     storage = Storage(spark, cfg)
     run_id = run_id or new_run_id()
     started = _now()

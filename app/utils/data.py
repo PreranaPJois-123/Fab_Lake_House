@@ -22,6 +22,7 @@ import pandas as pd
 import pyarrow.dataset as ds
 import streamlit as st
 import yaml
+from pyarrow import fs as pafs
 
 ROOT = Path(__file__).resolve().parents[2]
 CONF_FILE = Path(os.environ.get("FABLAKE_CONF", ROOT / "conf" / "local.yml"))
@@ -40,8 +41,29 @@ def _resolve(p: str | None, default: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
+def _lake_uri(p: str | None) -> str:
+    """base_path from the config: an abfss:// URI (ADLS Gen2) or a local folder."""
+    p = os.path.expandvars(p or "data/lakehouse")
+    return p if p.startswith(("abfss://", "abfs://")) else str(_resolve(p, "data/lakehouse"))
+
+
+def _arrow_fs(uri: str):
+    if not uri.startswith(("abfss://", "abfs://")):
+        return pafs.LocalFileSystem(), uri
+    import sys
+
+    if str(ROOT / "src") not in sys.path:
+        sys.path.insert(0, str(ROOT / "src"))
+    from fablake.azure import arrow_fs  # credentials come from AZURE_* environment variables
+
+    return arrow_fs(uri)
+
+
 CONF = _conf()
-LAKE = _resolve(CONF.get("base_path"), "data/lakehouse")
+LAKE_URI = _lake_uri(CONF.get("base_path"))
+ON_AZURE = LAKE_URI.startswith(("abfss://", "abfs://"))
+FS, LAKE_ROOT = _arrow_fs(LAKE_URI)
+LAKE = None if ON_AZURE else Path(LAKE_ROOT)  # local folder, or None when the lake is in ADLS
 EXPORTS = _resolve(CONF.get("export_csv_path"), "data/exports")
 LANDING = _resolve(CONF.get("landing_path"), "data/landing")
 TABLE_FORMAT = CONF.get("table_format", "parquet")
@@ -51,7 +73,7 @@ TABLE_FORMAT = CONF.get("table_format", "parquet")
 class TableInfo:
     layer: str
     name: str
-    path: Path
+    path: str
     rows: int
     files: int
     size_bytes: int
@@ -60,50 +82,80 @@ class TableInfo:
     is_delta: bool
 
 
+def _ls(path: str, recursive: bool = False) -> list:
+    try:
+        return FS.get_file_info(pafs.FileSelector(path, allow_not_found=True, recursive=recursive))
+    except OSError:
+        return []
+
+
+def _is_dir(path: str) -> bool:
+    try:
+        return FS.get_file_info(path).type == pafs.FileType.Directory
+    except OSError:
+        return False
+
+
+def lake_exists() -> bool:
+    return _is_dir(LAKE_ROOT)
+
+
+def lake_label() -> str:
+    """Lakehouse location for display: relative to the project for a local lake, else the abfss:// URI."""
+    if ON_AZURE:
+        return LAKE_URI
+    try:
+        return str(Path(LAKE_ROOT).relative_to(ROOT))
+    except ValueError:
+        return LAKE_ROOT
+
+
+def rel(path: str) -> str:
+    try:
+        return path if ON_AZURE else str(Path(path).relative_to(ROOT))
+    except ValueError:
+        return path
+
+
 def data_version() -> float:
     """Changes whenever the pipeline writes a new run, so cached reads refresh after a rerun."""
-    runs = LAKE / "ops" / "pipeline_runs"
-    if not runs.exists():
-        return 0.0
-    return max((f.stat().st_mtime for f in runs.rglob("*") if f.is_file()), default=0.0)
+    files = [f for f in _ls(f"{LAKE_ROOT}/ops/pipeline_runs", recursive=True) if f.type == pafs.FileType.File]
+    return max((f.mtime.timestamp() for f in files if f.mtime), default=0.0)
 
 
-def _is_delta(path: Path) -> bool:
-    return (path / "_delta_log").is_dir()
+def _is_delta(path: str) -> bool:
+    return _is_dir(f"{path}/_delta_log")
 
 
-def _dataset(path: Path) -> ds.Dataset:
+def _dataset(path: str) -> ds.Dataset:
     # Spark writes _SUCCESS / .crc side files; the default ignore_prefixes ('.', '_') skips them.
-    return ds.dataset(path, format="parquet", partitioning="hive")
+    return ds.dataset(path, format="parquet", partitioning="hive", filesystem=FS)
 
 
-def table_path(layer: str, table: str) -> Path:
-    return LAKE / layer / table
+def table_path(layer: str, table: str) -> str:
+    return f"{LAKE_ROOT}/{layer}/{table}"
 
 
 def list_tables(layer: str) -> list[str]:
-    d = LAKE / layer
-    if not d.is_dir():
-        return []
-    return sorted(p.name for p in d.iterdir() if p.is_dir() and not p.name.startswith("."))
+    return sorted(i.base_name for i in _ls(f"{LAKE_ROOT}/{layer}")
+                  if i.type == pafs.FileType.Directory and not i.base_name.startswith("."))
 
 
 @st.cache_data(show_spinner=False)
 def table_info(layer: str, table: str, _v: float = 0.0) -> TableInfo | None:
     path = table_path(layer, table)
-    if not path.is_dir():
+    if not _is_dir(path):
         return None
-    files = [f for f in path.rglob("*.parquet")]
-    parts = sorted({p.name for p in path.iterdir() if p.is_dir() and "=" in p.name})
+    files = [f for f in _ls(path, recursive=True) if f.type == pafs.FileType.File and f.base_name.endswith(".parquet")]
+    size = sum(f.size or 0 for f in files)
+    parts = sorted({i.base_name for i in _ls(path) if i.type == pafs.FileType.Directory and "=" in i.base_name})
     if _is_delta(path):
-        return TableInfo(layer, table, path, -1, len(files), sum(f.stat().st_size for f in files),
-                         parts, [], True)
+        return TableInfo(layer, table, path, -1, len(files), size, parts, [], True)
     try:
         dset = _dataset(path)
     except Exception:
         return None
-    return TableInfo(layer, table, path, dset.count_rows(), len(files),
-                     sum(f.stat().st_size for f in files), parts,
+    return TableInfo(layer, table, path, dset.count_rows(), len(files), size, parts,
                      [(f.name, str(f.type)) for f in dset.schema], False)
 
 
@@ -132,7 +184,7 @@ def read(layer: str, table: str, columns: tuple[str, ...] | None = None, _v: flo
          raw_lists: bool = False) -> pd.DataFrame | None:
     """Read a lakehouse table into pandas. Returns None if it does not exist or is a Delta table."""
     path = table_path(layer, table)
-    if not path.is_dir() or _is_delta(path):
+    if not _is_dir(path) or _is_delta(path):
         return None
     try:
         df = _dataset(path).to_table(columns=list(columns) if columns else None).to_pandas()
@@ -145,7 +197,7 @@ def read(layer: str, table: str, columns: tuple[str, ...] | None = None, _v: flo
 def null_counts(layer: str, table: str, _v: float = 0.0) -> pd.DataFrame | None:
     """Null count per column, computed on the Arrow table (no sampling)."""
     path = table_path(layer, table)
-    if not path.is_dir() or _is_delta(path):
+    if not _is_dir(path) or _is_delta(path):
         return None
     t = _dataset(path).to_table()
     return pd.DataFrame({"column": t.column_names,
@@ -180,7 +232,7 @@ def landing_files() -> list[Path]:
 
 
 def lake_available() -> bool:
-    return (LAKE / "gold").is_dir() and (LAKE / "ops").is_dir()
+    return _is_dir(f"{LAKE_ROOT}/gold") and _is_dir(f"{LAKE_ROOT}/ops")
 
 
 def run_started_utc(run_id: str):
