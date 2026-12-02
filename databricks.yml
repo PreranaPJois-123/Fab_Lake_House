@@ -1,0 +1,57 @@
+# Databricks Asset Bundle: deploys the notebooks as one scheduled Workflows job.
+#
+#   databricks bundle validate
+#   databricks bundle deploy -t dev
+#   databricks bundle run fab_lakehouse_daily -t dev
+#
+# Tasks have no cluster spec, so they run on serverless compute (works on Free Edition).
+# To use a classic job cluster instead, add a job_clusters block and job_cluster_key per task.
+
+bundle:
+  name: fab-lakehouse
+
+variables:
+  catalog:
+    description: Unity Catalog catalog that holds the bronze/silver/gold schemas
+    default: workspace
+
+resources:
+  jobs:
+    fab_lakehouse_daily:
+      name: fab-lakehouse-daily
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: "0 30 6 * * ?"
+        timezone_id: Asia/Kolkata
+        pause_status: PAUSED
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: run_id
+          default: "{{job.run_id}}"
+      tasks:
+        - task_key: bronze_ingest
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze_ingest.py
+          max_retries: 2
+          min_retry_interval_millis: 60000
+
+        - task_key: silver_transform
+          depends_on: [{ task_key: bronze_ingest }]
+          notebook_task:
+            notebook_path: ./notebooks/02_silver_transform.py
+
+        - task_key: gold_build
+          depends_on: [{ task_key: silver_transform }]
+          notebook_task:
+            notebook_path: ./notebooks/03_gold_build.py
+
+        - task_key: dq_and_insights
+          depends_on: [{ task_key: gold_build }]
+          notebook_task:
+            notebook_path: ./notebooks/04_dq_and_insights.py
+
+targets:
+  dev:
+    mode: development
+    default: true

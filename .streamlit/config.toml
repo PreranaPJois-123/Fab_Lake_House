@@ -1,0 +1,20 @@
+# Theme and server settings for the FAB-LAKEHOUSE dashboard (app/streamlit_app.py).
+[theme]
+base = "dark"
+primaryColor = "#338ced"
+backgroundColor = "#0a0f1c"
+secondaryBackgroundColor = "#101827"
+textColor = "#e6ebf4"
+font = "sans serif"
+borderColor = "#1f2a40"
+
+[server]
+headless = true
+port = 8501
+runOnSave = false
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

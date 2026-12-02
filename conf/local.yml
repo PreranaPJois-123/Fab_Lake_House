@@ -1,0 +1,17 @@
+# Local run on open-source Spark. Set FABLAKE_FORMAT=delta to write Delta tables
+# (needs the delta-spark jars, downloaded from Maven Central on first use).
+landing_path: data/landing
+base_path: data/lakehouse
+storage_mode: path
+table_format: parquet
+use_cache: true
+
+spc_baseline_days: 3
+spc_sigma: 3.0
+spc_ooc_rate: 0.05
+spc_min_ooc_count: 3
+
+health_window_days: 2
+yield_alert_pp: -2.0
+
+export_csv_path: data/exports
